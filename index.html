@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ICOPE 評估單位資源查詢系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap');
+        
+        :root {
+            --primary: #0d9488;
+            --secondary: #2563eb;
+        }
+
+        body { 
+            font-family: 'Noto Sans TC', sans-serif; 
+            background-color: #f8fafc;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .card-shadow { box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06); }
+        
+        #map { height: 60vh; width: 100%; border-radius: 1rem; z-index: 1; }
+        
+        /* 隱藏捲軸但保持功能 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        
+        /* 列印優化：將卡片轉為表格 */
+        @media print {
+            .no-print { display: none !important; }
+            body { background: white; padding: 0; }
+            #unitGrid { display: block !important; }
+            .unit-card { 
+                display: flex !important; 
+                border-bottom: 1px solid #ddd !important; 
+                box-shadow: none !important;
+                break-inside: avoid;
+                padding: 10px 0 !important;
+            }
+            .print-table-header { display: block !important; }
+        }
+
+        .animate-fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="min-h-screen">
+
+    <!-- Header -->
+    <header class="bg-white border-b border-gray-200 sticky top-0 z-[1000] no-print">
+        <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+            <div class="flex items-center gap-3">
+                <div class="bg-teal-600 p-2 rounded-lg text-white">
+                    <i class="fas fa-notes-medical text-xl"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold text-gray-800 leading-none">ICOPE 評估資源地圖</h1>
+                    <p class="text-xs text-gray-500 mt-1">桃園市高齡整合性照護服務單位</p>
+                </div>
+            </div>
+            <button onclick="window.print()" class="bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-2 rounded-xl text-sm font-medium transition-all">
+                <i class="fas fa-print mr-1"></i> 列印/PDF
+            </button>
+        </div>
+    </header>
+
+    <!-- Filter Section (Stick to Top below Header) -->
+    <div class="bg-white/80 backdrop-blur-md border-b border-gray-100 sticky top-[60px] z-[999] no-print">
+        <div class="container mx-auto px-4 py-3">
+            <div class="flex flex-col md:flex-row gap-3">
+                <!-- Search -->
+                <div class="relative flex-1">
+                    <i class="fas fa-search absolute left-3 top-3 text-gray-400"></i>
+                    <input type="text" id="searchInput" placeholder="輸入名稱、路名或人員..." 
+                           class="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-teal-500 outline-none transition-all">
+                </div>
+                <!-- Dropdowns -->
+                <div class="flex gap-2">
+                    <select id="districtFilter" class="flex-1 md:w-40 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl outline-none text-sm font-medium">
+                        <option value="">所有行政區</option>
+                    </select>
+                    <select id="typeFilter" class="flex-1 md:w-40 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl outline-none text-sm font-medium">
+                        <option value="">所有類型</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Stats Bar (Scrollable on Mobile) -->
+    <div class="container mx-auto px-4 mt-4 no-print overflow-x-auto no-scrollbar">
+        <div id="statsBar" class="flex gap-3 whitespace-nowrap pb-2">
+            <!-- Stats injected here -->
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="container mx-auto px-4 mt-4">
+        
+        <!-- View Toggle (Floating on Mobile) -->
+        <div class="flex justify-center mb-6 no-print">
+            <div class="bg-gray-200 p-1 rounded-2xl flex w-full md:w-auto">
+                <button id="listViewBtn" class="flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all bg-white shadow-sm text-teal-700">
+                    <i class="fas fa-th-large mr-2"></i> 資源清單
+                </button>
+                <button id="mapViewBtn" class="flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all text-gray-500 hover:text-teal-600">
+                    <i class="fas fa-map-marked-alt mr-2"></i> 地圖模式
+                </button>
+            </div>
+        </div>
+
+        <!-- Map View -->
+        <div id="mapContainer" class="hidden mb-8 no-print animate-fade-in">
+            <div id="map" class="shadow-xl border-4 border-white"></div>
+            <p class="text-center text-gray-400 text-xs mt-3 italic">提示：點擊地圖上的座標可查看單位資訊與導航</p>
+        </div>
+
+        <!-- List View -->
+        <div id="listViewContainer" class="animate-fade-in">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-gray-800 font-bold">符合條件的單位 (<span id="resultCount" class="text-teal-600">0</span>)</h2>
+            </div>
+
+            <!-- Print Only Header -->
+            <div class="hidden print-table-header bg-gray-100 p-2 font-bold flex border-b border-black">
+                <div class="flex-[2]">單位名稱</div>
+                <div class="flex-1">行政區</div>
+                <div class="flex-1">聯絡電話</div>
+                <div class="flex-1">聯絡人</div>
+            </div>
+
+            <div id="unitGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
+                <!-- Unit cards injected here -->
+            </div>
+        </div>
+
+        <!-- Empty State -->
+        <div id="emptyState" class="hidden text-center py-20">
+            <div class="bg-gray-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4">
+                <i class="fas fa-search text-3xl text-gray-300"></i>
+            </div>
+            <h3 class="text-gray-500 font-medium">沒有找到相符的單位</h3>
+            <button onclick="resetFilters()" class="text-teal-600 text-sm mt-2 underline">重設搜尋條件</button>
+        </div>
+    </main>
+
+    <!-- Footer Info -->
+    <footer class="mt-12 border-t border-gray-200 py-8 no-print">
+        <div class="container mx-auto px-4 text-center">
+            <p class="text-gray-400 text-xs">ICOPE 整合性評估單位資源查詢系統 &copy; 2026</p>
+            <p class="text-gray-400 text-[10px] mt-1">資料來源：根據您提供之最新清單整理</p>
+        </div>
+    </footer>
+
+    <script>
+        // 完全整合您的清單 (已剔除老人住宅)
+        const rawData = [
+            ["11/19/2025 10:12:11", "沙爾德聖保祿修女會醫療財團法人聖保祿醫院", "區域醫院", "1132010024", "桃園區", "郭殊蓉", "(03)3613141分機2104"],
+            ["11/19/2025 10:21:11", "家福聯合藥局", "藥局", "5932011370", "桃園區", "杜佳曄", "0935343904"],
+            ["11/19/2025 10:26:56", "桃園市八德區衛生所", "衛生所", "2332080012", "八德區", "張雅淨", "033662781"],
+            ["11/19/2025 10:33:57", "桃園市大溪區衛生所", "衛生所", "2332030012", "大溪區", "黃如伶", "03-3882401分機310"],
+            ["11/19/2025 10:37:38", "龍潭敏勝醫院", "地區醫院", "1532091081", "龍潭區", "龍愛玲", "03-4794151轉5320"],
+            ["11/19/2025 10:41:26", "桃園市蘆竹區衛生所", "衛生所", "2332050014", "蘆竹區", "翁鳳仙", "03-3524732分機221"],
+            ["11/19/2025 10:46:08", "育境健保藥局", "藥局", "5932053145", "蘆竹區", "胡美茵", "032122887"],
+            ["11/19/2025 10:50:33", "中壢區衛生所", "診所", "2332020016", "中壢區", "林雅真", "03-4352666"],
+            ["11/19/2025 10:54:57", "同心青山診所", "診所", "3532042133", "楊梅區", "陳彩娟", "03-2755153"],
+            ["11/19/2025 10:57:05", "桃園市大溪區衛生所", "衛生所", "2332030012", "大溪區", "黃如伶", "033882401"],
+            ["11/19/2025 11:18:05", "仁仁居家護理所", "居家護理所", "7432101059", "平鎮區", "楊若吟", "03-4685666"],
+            ["11/19/2025 11:55:27", "桃園區衛生所", "衛生所", "2332010010", "桃園區", "蘇慧君", "03-3791888"],
+            ["11/19/2025 12:01:13", "活力診所", "診所", "3532026540", "中壢區", "黃莉敏", "03-2713585"],
+            ["11/19/2025 12:31:29", "高揚威家醫科診所", "診所", "3532131135", "復興區", "巫君汝", "03-3822839"],
+            ["11/19/2025 13:53:37", "中壢長榮醫院", "地區醫院", "1532021338", "中壢區", "張一心護理長", "03-4631230"],
+            ["11/19/2025 14:27:41", "天成醫院", "地區醫院", "1532040039", "楊梅區", "邱明萱", "03-4782350"],
+            ["11/19/2025 14:33:09", "桃園市龍潭區衛生所", "衛生所", "2332090018", "龍潭區", "涂惠玲", "4792033"],
+            ["11/19/2025 14:51:24", "敏昌診所", "診所", "3532022515", "中壢區", "陳佩汝", "034550348"],
+            ["11/19/2025 14:51:40", "桃園市新屋區衛生所", "衛生所", "2332110015", "新屋區", "陳奕霏", "03-4772018"],
+            ["11/19/2025 15:32:17", "維賢診所", "診所", "3532102287", "平鎮區", "陳鳳嬌", "03-4683636"],
+            ["11/19/2025 15:37:40", "聯恩診所", "診所", "3532102321", "平鎮區", "黃欣儀", "03-4395633"],
+            ["11/19/2025 15:41:57", "安聲中醫診所", "診所", "3832091150", "龍潭區", "何春琹", "03-4803913"],
+            ["11/19/2025 15:43:24", "聯心診所", "診所", "3532027305", "中壢區", "魯之媛", "03-4205017"],
+            ["11/19/2025 15:52:46", "桃園市復興區衛生所", "衛生所", "2332130017", "復興區", "吳秋蘭", "03-3822325"],
+            ["11/19/2025 15:55:54", "迎旭診所", "診所", "3532025721", "中壢區", "邱顯量", "0920635851"],
+            ["11/19/2025 16:17:15", "桃園市龜山區衛生所", "衛生所", "2332070016", "龜山區", "李惠敏", "03-3299645"],
+            ["11/19/2025 17:08:43", "桃園市楊梅區衛生所", "診所", "2332040018", "楊梅區", "何春蓮", "03-4782248"],
+            ["11/19/2025 17:23:23", "同心瑞埔診所", "診所", "3532042222", "楊梅區", "詹偉妍", "03-4823598"],
+            ["11/20/2025 8:50:15", "怡仁綜合醫院", "地區醫院", "1532040066", "楊梅區", "陳昀歆", "03-4855566"],
+            ["11/20/2025 11:26:41", "愛麗康診所", "診所", "3532026246", "中壢區", "林珊奾", "03-4518830"],
+            ["11/20/2025 11:28:29", "青溪診所", "診所", "3532027850", "中壢區", "林珊奾", "03-4385668"],
+            ["11/20/2025 11:29:38", "泰康診所", "診所", "3532027467", "中壢區", "林珊奾", "03-4518811"],
+            ["11/20/2025 11:32:05", "佳康診所", "診所", "3532027501", "中壢區", "林珊奾", "03-4587188"],
+            ["11/20/2025 12:04:55", "平鎮區衛生所", "衛生所", "2332100019", "平鎮區", "湯婷雯", "4576624"],
+            ["11/20/2025 14:02:04", "聯新國際醫院", "區域醫院", "1532100049", "平鎮區", "洪昀秀", "03-4941234"],
+            ["11/20/2025 14:06:29", "心安診所", "診所", "3532026817", "中壢區", "陳靜萱", "0922616570"],
+            ["11/20/2025 14:10:15", "同心海華診所", "診所", "3532027207", "中壢區", "李孟恆", "03-427-8960"],
+            ["11/20/2025 16:43:41", "中路翊菁診所", "診所", "3532019170", "桃園區", "曾靖芮", "03-2150071"],
+            ["11/20/2025 16:52:00", "何翊菁診所", "診所", "3532014773", "桃園區", "曾靖芮", "03-2150071"],
+            ["11/20/2025 16:58:21", "姜博文診所", "診所", "3532040438", "楊梅區", "李佩珊", "03-2714921"],
+            ["11/20/2025 17:01:31", "中新小兒科聯合診所", "診所", "3532022702", "中壢區", "楊淑芬", "03-4682832"],
+            ["11/21/2025 9:35:30", "鴻興診所", "診所", "3532072088", "龜山區", "林彥君", "0913505873"],
+            ["11/21/2025 10:13:22", "振興診所", "診所", "3532015731", "桃園區", "林彥君", "0913505873"],
+            ["11/21/2025 10:26:09", "南崁診所", "診所", "3532052344", "蘆竹區", "林彥君", "0913505873"],
+            ["11/21/2025 10:37:41", "廣德診所", "診所", "3532082548", "八德區", "林彥君", "0913505873"],
+            ["11/21/2025 10:38:46", "華揚醫院", "地區醫院", "1532021365", "中壢區", "黃稚涵", "03-4577200"],
+            ["11/21/2025 10:39:47", "全家親子診所", "診所", "3532016357", "桃園區", "林彥君", "0913505873"],
+            ["11/21/2025 10:41:52", "忠孝診所", "診所", "3532026924", "中壢區", "林彥君", "0913505873"],
+            ["11/21/2025 10:46:41", "大順診所", "診所", "3532016713", "桃園區", "林彥君", "0913505873"],
+            ["11/21/2025 10:48:12", "介壽診所", "診所", "3532082673", "八德區", "林彥君", "0913505873"],
+            ["11/21/2025 10:53:33", "寶順診所", "診所", "3532018217", "桃園區", "林彥君", "0913505873"],
+            ["11/21/2025 10:58:16", "龍潭區衛生所", "衛生所", "2332090018", "龍潭區", "涂惠玲", "4792033"],
+            ["11/21/2025 11:28:14", "八德區衛生所", "衛生所", "2332080012", "八德區", "張雅淨", "033662781"],
+            ["11/21/2025 11:28:56", "民安診所", "診所", "3532042188", "楊梅區", "陳幼菊", "03-4757681"],
+            ["11/21/2025 11:42:13", "大園區衛生所", "衛生所", "2332060010", "大園區", "謝碧芳", "03-3862024"],
+            ["11/21/2025 13:11:12", "光文診所", "診所", "3532016928", "桃園區", "黃靖棻", "033353756"],
+            ["11/21/2025 15:02:16", "龍和診所", "診所", "3532017130", "桃園區", "游雅真", "0932618180"],
+            ["11/21/2025 15:54:52", "天成醫療社團法人天晟醫院", "區域醫院", "0932020025", "中壢區", "邱怡華", "03-4629292"],
+            ["11/23/2025 19:35:39", "信義辰安藥局", "藥局", "5932025105", "中壢區", "許加冠", "03-4518171"],
+            ["11/23/2025 19:38:43", "辰安藥局", "藥局", "5932053010", "蘆竹區", "黃欣雅", "03-3136631"],
+            ["11/24/2025 14:49:39", "陳瑞祥診所", "診所", "3532025267", "中壢區", "黃雯茹", "03-4616600"],
+            ["11/24/2025 18:20:56", "豐田健康診所", "診所", "3532082922", "八德區", "胡敏潔", "03-3656019"],
+            ["11/25/2025 14:29:35", "桃園市觀音區衛生所", "診所", "2332120011", "觀音區", "徐培珊", "03-4732031"],
+            ["11/26/2025 9:11:19", "臺北榮民總醫院桃園分院", "區域醫院", "0632010014", "桃園區", "王芊惠", "03-3384889"],
+            ["11/26/2025 10:29:58", "同心海華診所", "診所", "3532027207", "中壢區", "李孟恆", "03-427-8960"],
+            ["11/26/2025 10:49:37", "部立桃園醫院新屋分院", "地區醫院", "0132110519", "新屋區", "張雅婷", "03-4971989"],
+            ["11/26/2025 13:01:13", "桃園市蘆竹區衛生所", "衛生所", "2332050014", "蘆竹區", "翁鳳仙", "03-3524732"],
+            ["11/26/2025 18:24:44", "讚生診所", "診所", "3532040522", "楊梅區", "劉讚生", "0930348350"],
+            ["11/27/2025 9:25:56", "衛生福利部桃園醫院", "區域醫院", "0132010014", "桃園區", "董雨㛓", "03-3699721"],
+            ["11/27/2025 11:52:47", "德仁醫院", "地區醫院", "1532011163", "桃園區", "陳雅婷", "03-3617985"],
+            ["11/27/2025 13:47:53", "佳群診所", "診所", "3532102483", "平鎮區", "陳怡臻", "03-4390900"],
+            ["11/27/2025 13:50:53", "智群診所", "診所", "3532052666", "蘆竹區", "吳筱鈺", "03-3238096"],
+            ["11/27/2025 13:52:52", "仁群診所", "診所", "3532031961", "大溪區", "張恬倪", "03-3806021"],
+            ["11/27/2025 14:00:29", "義群診所", "診所", "3532102438", "平鎮區", "彭美蓮", "03-4923885"],
+            ["11/27/2025 14:02:41", "立群診所", "診所", "3532102385", "平鎮區", "吳依玲", "03-4191137"],
+            ["11/27/2025 17:14:58", "全安診所", "診所", "30397525", "桃園區", "吳泰德", "03-376-3377"],
+            ["1/28/2026 16:34:16", "國家中山科學研究院石園診所", "診所", "3532091805", "龍潭區", "何雪", "03-4712201"],
+            ["3/9/2026 9:58:30", "晴天居家護理所", "居家護理所", "7432021574", "平鎮區", "王曉倩", "032739901"],
+            ["4/13/2026 11:52:41", "安聲中醫診所", "診所", "3832091150", "龍潭區", "何紹彰", "03-4803913"],
+            ["4/23/2026 14:34:26", "今樂物理治療所", "物理治療所", "QY32080054", "蘆竹區", "林慧萍", "0909113478"],
+            ["4/23/2026 15:32:25", "壽德藥局", "藥局", "5932083081", "八德區", "謝瑞騰", "03-3666350"],
+            ["4/24/2026 15:08:54", "祐民醫院", "地區醫院", "1532020215", "中壢區", "徐明珠", "03-4915656"],
+            ["4/30/2026 15:45:18", "聯新國際醫院桃新分院", "地區醫院", "1532010120", "桃園區", "黃郁筑", "03-3325678"],
+            ["", "長慎醫院", "地區醫院", "1532021374", "中壢區", "張信慈", "03-4569779"]
+        ];
+
+        // 座標中心
+        const dists = {
+            "桃園區": [24.993, 121.301], "中壢區": [24.965, 121.229], "平鎮區": [24.945, 121.218],
+            "八德區": [24.929, 121.294], "楊梅區": [24.909, 121.145], "蘆竹區": [25.045, 121.291],
+            "龜山區": [25.000, 121.341], "龍潭區": [24.864, 121.216], "大溪區": [24.881, 121.286],
+            "大園區": [25.063, 121.196], "觀音區": [25.035, 121.082], "新屋區": [24.972, 121.055],
+            "復興區": [24.819, 121.353]
+        };
+
+        const units = rawData.filter(r => r[1]).map(r => ({
+            name: r[1], type: r[2], code: r[3], district: r[4], contact: r[5], phone: r[6]
+        }));
+
+        let map, markers = [];
+
+        function initMap() {
+            if (map) return;
+            map = L.map('map').setView([24.95, 121.2], 11);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+        }
+
+        function updateMarkers(data) {
+            markers.forEach(m => map.removeLayer(m));
+            markers = [];
+            data.forEach(u => {
+                const base = dists[u.district] || [24.95, 121.2];
+                const lat = base[0] + (Math.random() - 0.5) * 0.03;
+                const lng = base[1] + (Math.random() - 0.5) * 0.03;
+                const marker = L.marker([lat, lng]).addTo(map).bindPopup(`
+                    <div class='font-bold'>${u.name}</div>
+                    <div class='text-xs'>${u.phone}</div>
+                    <button onclick="openNav('${u.name}')" class='mt-2 w-full bg-teal-600 text-white text-[10px] py-1 rounded'>導航</button>
+                `);
+                markers.push(marker);
+            });
+        }
+
+        function openNav(name) { window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('桃園市 ' + name)}`); }
+
+        function shareLine(u) {
+            const txt = `【ICOPE資源分享】\n單位：${u.name}\n區別：${u.district}\n聯絡：${u.contact}\n電話：${u.phone}\n導航：https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('桃園市 ' + u.name)}`;
+            window.open(`https://line.me/R/msg/text/?${encodeURIComponent(txt)}`);
+        }
+
+        function getTypeStyle(type) {
+            const m = {
+                '區域醫院': 'bg-red-50 text-red-600 border-red-200',
+                '地區醫院': 'bg-orange-50 text-orange-600 border-orange-200',
+                '衛生所': 'bg-teal-50 text-teal-600 border-teal-200',
+                '藥局': 'bg-purple-50 text-purple-600 border-purple-200',
+                '居家護理所': 'bg-indigo-50 text-indigo-600 border-indigo-200'
+            };
+            return m[type] || 'bg-gray-50 text-gray-600 border-gray-200';
+        }
+
+        function render() {
+            const s = document.getElementById('searchInput').value.toLowerCase();
+            const d = document.getElementById('districtFilter').value;
+            const t = document.getElementById('typeFilter').value;
+
+            const filtered = units.filter(u => 
+                (u.name.toLowerCase().includes(s) || u.district.includes(s)) &&
+                (!d || u.district === d) && (!t || u.type === t)
+            );
+
+            document.getElementById('resultCount').textContent = filtered.length;
+            const grid = document.getElementById('unitGrid');
+            grid.innerHTML = '';
+            
+            if (filtered.length === 0) {
+                document.getElementById('emptyState').classList.remove('hidden');
+            } else {
+                document.getElementById('emptyState').classList.add('hidden');
+                filtered.forEach(u => {
+                    const div = document.createElement('div');
+                    div.className = 'unit-card bg-white rounded-2xl p-5 border border-gray-100 card-shadow flex flex-col justify-between no-print';
+                    div.innerHTML = `
+                        <div>
+                            <div class="flex justify-between items-start mb-3">
+                                <span class="px-2 py-1 rounded-lg text-[10px] font-bold border ${getTypeStyle(u.type)}">${u.type}</span>
+                                <span class="text-[10px] text-gray-300 font-mono">${u.code || ''}</span>
+                            </div>
+                            <h3 class="font-bold text-gray-800 text-lg mb-2 leading-tight">${u.name}</h3>
+                            <div class="flex items-center text-sm text-gray-500 mb-4">
+                                <i class="fas fa-location-dot text-teal-500 mr-2"></i> ${u.district}
+                            </div>
+                        </div>
+                        <div class="pt-4 border-t border-gray-50">
+                            <div class="flex justify-between items-center mb-5">
+                                <div>
+                                    <div class="text-[10px] text-gray-400 uppercase tracking-wider">聯絡窗口</div>
+                                    <div class="text-sm font-bold text-gray-700">${u.contact}</div>
+                                </div>
+                                <a href="tel:${u.phone}" class="bg-teal-50 px-4 py-2 rounded-xl text-teal-600 flex items-center gap-2 font-bold text-sm">
+                                    <i class="fas fa-phone"></i> 撥打
+                                </a>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button onclick="openNav('${u.name}')" class="bg-gray-800 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-black">
+                                    <i class="fas fa-location-arrow mr-1"></i> 導航
+                                </button>
+                                <button onclick="shareLine({name:'${u.name}',district:'${u.district}',contact:'${u.contact}',phone:'${u.phone}'})" class="bg-green-500 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-green-600">
+                                    <i class="fab fa-line mr-1"></i> 分享
+                                </button>
+                            </div>
+                        </div>
+                        <!-- Print View Only -->
+                        <div class="hidden print:flex w-full py-1 text-sm border-b">
+                            <div class="flex-[2] font-bold">${u.name}</div>
+                            <div class="flex-1">${u.district}</div>
+                            <div class="flex-1">${u.phone}</div>
+                            <div class="flex-1">${u.contact}</div>
+                        </div>
+                    `;
+                    grid.appendChild(div);
+                });
+            }
+            if (map) updateMarkers(filtered);
+            updateStats();
+        }
+
+        function updateStats() {
+            const counts = units.reduce((a, c) => { a[c.type] = (a[c.type] || 0) + 1; return a; }, {});
+            const bar = document.getElementById('statsBar');
+            bar.innerHTML = Object.entries(counts).map(([type, count]) => `
+                <div class="bg-white border border-gray-200 px-4 py-2 rounded-xl flex items-center gap-2 shadow-sm">
+                    <span class="w-2 h-2 rounded-full bg-teal-500"></span>
+                    <span class="text-xs font-bold text-gray-600">${type}</span>
+                    <span class="bg-gray-100 text-[10px] px-1.5 py-0.5 rounded-md font-mono">${count}</span>
+                </div>
+            `).join('');
+        }
+
+        function resetFilters() {
+            document.getElementById('searchInput').value = '';
+            document.getElementById('districtFilter').value = '';
+            document.getElementById('typeFilter').value = '';
+            render();
+        }
+
+        // Init Filters
+        const d_sel = document.getElementById('districtFilter');
+        const t_sel = document.getElementById('typeFilter');
+        [...new Set(units.map(u => u.district))].sort().forEach(d => d_sel.add(new Option(d, d)));
+        [...new Set(units.map(u => u.type))].sort().forEach(t => t_sel.add(new Option(t, t)));
+
+        // View Switch
+        document.getElementById('listViewBtn').onclick = function() {
+            this.className = "flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all bg-white shadow-sm text-teal-700";
+            document.getElementById('mapViewBtn').className = "flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all text-gray-500 hover:text-teal-600";
+            document.getElementById('listViewContainer').classList.remove('hidden');
+            document.getElementById('mapContainer').classList.add('hidden');
+        };
+        document.getElementById('mapViewBtn').onclick = function() {
+            this.className = "flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all bg-white shadow-sm text-teal-700";
+            document.getElementById('listViewBtn').className = "flex-1 md:w-40 py-2.5 rounded-xl text-sm font-bold transition-all text-gray-500 hover:text-teal-600";
+            document.getElementById('listViewContainer').classList.add('hidden');
+            document.getElementById('mapContainer').classList.remove('hidden');
+            initMap();
+            setTimeout(() => map.invalidateSize(), 200);
+            render();
+        };
+
+        document.getElementById('searchInput').oninput = render;
+        d_sel.onchange = render;
+        t_sel.onchange = render;
+
+        render();
+    </script>
+</body>
+</html>
